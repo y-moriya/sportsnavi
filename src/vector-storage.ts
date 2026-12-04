@@ -2,6 +2,8 @@ import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
 
+export const LEGACY_EMBEDDING_MODEL = "gemini-embedding-001";
+
 export interface StoredArticle {
   id: string;
   url: string;
@@ -9,6 +11,7 @@ export interface StoredArticle {
   media_name: string;
   vector: number[];
   timestamp: number;
+  model: string;
 }
 
 /**
@@ -93,7 +96,8 @@ export class VectorStorage {
         title TEXT NOT NULL,
         media_name TEXT NOT NULL,
         vector BLOB NOT NULL,
-        timestamp INTEGER NOT NULL
+        timestamp INTEGER NOT NULL,
+        model TEXT NOT NULL DEFAULT '${LEGACY_EMBEDDING_MODEL}'
       );
       CREATE INDEX IF NOT EXISTS idx_article_vectors_timestamp ON article_vectors(timestamp);
       CREATE INDEX IF NOT EXISTS idx_article_vectors_url ON article_vectors(url);
@@ -104,6 +108,19 @@ export class VectorStorage {
       );
       CREATE INDEX IF NOT EXISTS idx_url_history_timestamp ON url_history(timestamp);
     `);
+
+    const columns = this.db
+      .prepare("PRAGMA table_info(article_vectors)")
+      .all() as Array<{ name: string }>;
+    if (!columns.some((col) => col.name === "model")) {
+      this.db.exec(
+        `ALTER TABLE article_vectors ADD COLUMN model TEXT NOT NULL DEFAULT '${LEGACY_EMBEDDING_MODEL}'`,
+      );
+    }
+
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_article_vectors_model_timestamp ON article_vectors(model, timestamp);",
+    );
   }
 
   /**
@@ -111,8 +128,8 @@ export class VectorStorage {
    */
   saveArticle(article: StoredArticle): void {
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO article_vectors (id, url, title, media_name, vector, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO article_vectors (id, url, title, media_name, vector, timestamp, model)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -122,28 +139,33 @@ export class VectorStorage {
       article.media_name,
       serializeVector(article.vector),
       article.timestamp,
+      article.model,
     );
   }
 
   /**
    * 直近の記事一覧を取得
    */
-  getRecentArticles(retentionMs = 7 * 24 * 60 * 60 * 1000): StoredArticle[] {
+  getRecentArticles(
+    model: string,
+    retentionMs = 7 * 24 * 60 * 60 * 1000,
+  ): StoredArticle[] {
     const since = Date.now() - retentionMs;
     const stmt = this.db.prepare(`
-      SELECT id, url, title, media_name, vector, timestamp
+      SELECT id, url, title, media_name, vector, timestamp, model
       FROM article_vectors
-      WHERE timestamp >= ?
+      WHERE model = ? AND timestamp >= ?
       ORDER BY timestamp DESC
     `);
 
-    const rows = stmt.all(since) as Array<{
+    const rows = stmt.all(model, since) as Array<{
       id: string;
       url: string;
       title: string;
       media_name: string;
       vector: Buffer | string;
       timestamp: number;
+      model: string;
     }>;
 
     return rows.map((row) => ({
@@ -157,10 +179,11 @@ export class VectorStorage {
    */
   findMostSimilar(
     queryVector: number[],
+    model: string,
     threshold = 0.8,
     retentionMs = 7 * 24 * 60 * 60 * 1000,
   ): { article: StoredArticle; score: number } | null {
-    const articles = this.getRecentArticles(retentionMs);
+    const articles = this.getRecentArticles(model, retentionMs);
     let topScore = -1;
     let topArticle: StoredArticle | null = null;
 

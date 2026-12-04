@@ -51,7 +51,7 @@ export async function checkLocalDuplicate(
   }
 
   // ローカル SQLite の直近記事ベクトルと照合
-  const match = storage.findMostSimilar(vector, threshold);
+  const match = storage.findMostSimilar(vector, gemini.model, threshold);
   if (match) {
     log?.info("Duplicate check completed", {
       title: newsItem.title,
@@ -71,6 +71,7 @@ export async function checkLocalDuplicate(
     media_name: newsItem.credit,
     vector,
     timestamp: Date.now(),
+    model: gemini.model,
   });
 
   log?.info("Duplicate check completed", {

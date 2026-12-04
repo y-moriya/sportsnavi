@@ -98,8 +98,10 @@ describe("Network resilience and retry handling", () => {
 
   it("GeminiClient.generateEmbedding retries on transient failure and returns embeddings", async () => {
     let callCount = 0;
-    globalThis.fetch = vi.fn(async () => {
+    let requestedUrl = "";
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
       callCount++;
+      requestedUrl = String(url);
       if (callCount === 1) {
         throw new TypeError("fetch failed");
       }
@@ -117,6 +119,8 @@ describe("Network resilience and retry handling", () => {
     const embedding = await gemini.generateEmbedding("sample text");
 
     expect(callCount).toBe(2);
+    expect(gemini.model).toBe("gemini-embedding-2");
+    expect(requestedUrl).toContain("/models/gemini-embedding-2:embedContent");
     expect(embedding).toEqual([0.1, 0.2, 0.3]);
   });
 

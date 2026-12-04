@@ -1,12 +1,16 @@
 import { fetchWithRetry } from "./http.js";
 
-export class GeminiClient {
-  private apiKey: string;
-  private baseUrl =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent";
+export const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2";
 
-  constructor(apiKey: string) {
+export class GeminiClient {
+  readonly model: string;
+  private apiKey: string;
+  private baseUrl: string;
+
+  constructor(apiKey: string, model = DEFAULT_EMBEDDING_MODEL) {
     this.apiKey = apiKey;
+    this.model = model;
+    this.baseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent`;
   }
 
   /**
