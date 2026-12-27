@@ -24,12 +24,14 @@ export interface LocalDeduplicateOptions {
   log?: Logger;
 }
 
-/**
- * ローカル SQLite + Gemini Embedding によるインプロセス重複判定
- */
-export async function checkLocalDuplicate(
+export type DuplicateLookupResult =
+  | { kind: "duplicate"; score: number }
+  | { kind: "unique"; vector: number[] }
+  | { kind: "unavailable" };
+
+export async function lookupLocalDuplicate(
   options: LocalDeduplicateOptions,
-): Promise<{ isDuplicate: boolean; score: number }> {
+): Promise<DuplicateLookupResult> {
   const { gemini, storage, newsItem, content, threshold = 0.9, log } = options;
 
   const textToEmbed = preprocessContent(
@@ -46,11 +48,9 @@ export async function checkLocalDuplicate(
       title: newsItem.title,
       error: String(err),
     });
-    // API エラー時は通知を妨げないフェイルオープン設計
-    return { isDuplicate: false, score: 0 };
+    return { kind: "unavailable" };
   }
 
-  // ローカル SQLite の直近記事ベクトルと照合
   const match = storage.findMostSimilar(vector, gemini.model, threshold);
   if (match) {
     log?.info("Duplicate check completed", {
@@ -60,10 +60,21 @@ export async function checkLocalDuplicate(
       matchedTitle: match.article.title,
       matchedMedia: match.article.media_name,
     });
-    return { isDuplicate: true, score: match.score };
+    return { kind: "duplicate", score: match.score };
   }
 
-  // 重複でない場合はローカル SQLite にインデックス登録
+  return { kind: "unique", vector };
+}
+
+export function saveArticleVector(options: {
+  storage: VectorStorage;
+  newsItem: NewsItem;
+  vector: number[];
+  model: string;
+  log?: Logger;
+}): void {
+  const { storage, newsItem, vector, model, log } = options;
+
   storage.saveArticle({
     id: crypto.randomUUID(),
     url: newsItem.url,
@@ -71,7 +82,7 @@ export async function checkLocalDuplicate(
     media_name: newsItem.credit,
     vector,
     timestamp: Date.now(),
-    model: gemini.model,
+    model,
   });
 
   log?.info("Duplicate check completed", {
@@ -79,6 +90,4 @@ export async function checkLocalDuplicate(
     isDuplicate: false,
     score: 0,
   });
-
-  return { isDuplicate: false, score: 0 };
 }

@@ -1,11 +1,18 @@
 import path from "node:path";
 import dotenv from "dotenv";
+import {
+  parseKotatsuFilterMode,
+  type KotatsuFilterMode,
+} from "./kotatsu-filter.js";
+import { DEFAULT_KOTATSU_MODEL } from "./gemini.js";
 
 dotenv.config();
 
 export interface Config {
   webhookUrl: string;
   geminiApiKey?: string;
+  kotatsuFilterMode: KotatsuFilterMode;
+  kotatsuLlmModel: string;
   vectorDbPath: string;
   similarityThreshold: number;
   notifyIntervalMs: number;
@@ -131,6 +138,8 @@ export function loadConfig(): Config {
   return {
     webhookUrl: process.env.WEBHOOK_URL || "",
     geminiApiKey: process.env.GEMINI_API_KEY,
+    kotatsuFilterMode: parseKotatsuFilterMode(process.env.KOTATSU_FILTER_MODE),
+    kotatsuLlmModel: process.env.KOTATSU_LLM_MODEL || DEFAULT_KOTATSU_MODEL,
     vectorDbPath:
       process.env.VECTOR_DB_PATH || path.join(dataDir, "vectors.db"),
     similarityThreshold: process.env.SIMILARITY_THRESHOLD

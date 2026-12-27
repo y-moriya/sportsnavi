@@ -2,7 +2,17 @@ import type { NewsItem } from "./types.js";
 import { fetchFullArticleContent } from "./scraper.js";
 import { containsIgnoredKeywords, evaluateNewsMetadata } from "./filters.js";
 import { splitContentIntoChunks, sendDiscordMessage } from "./discord.js";
-import { checkLocalDuplicate } from "./deduplicator.js";
+import {
+  lookupLocalDuplicate,
+  saveArticleVector,
+  type DuplicateLookupResult,
+} from "./deduplicator.js";
+import {
+  evaluateKotatsuByRules,
+  resolveAmbiguousKotatsu,
+  type KotatsuFilterMode,
+  type KotatsuRuleVerdict,
+} from "./kotatsu-filter.js";
 import type { Logger } from "./logger.js";
 import type { GeminiClient } from "./gemini.js";
 import type { VectorStorage } from "./vector-storage.js";
@@ -16,25 +26,17 @@ export interface ProcessItemContext {
   gemini?: GeminiClient;
   vectorStorage?: VectorStorage;
   similarityThreshold?: number;
+  kotatsuFilterMode?: KotatsuFilterMode;
 }
 
-/**
- * 1記事の取得・検証・通知パイプライン
- * 1. メタデータ検証（expert除外等）
- * 2. 本文取得
- * 3. キーワード除外判定
- * 4. ベクトル重複判定（ローカルSQLite）
- * 5. Discord メッセージ送信
- *
- * @returns 通知が行われた場合 true、スキップまたは失敗した場合 false
- */
 export async function processAndNotifyItem(
   newsItem: NewsItem,
   webhookUrl: string,
   log?: Logger,
   context?: ProcessItemContext,
 ): Promise<boolean> {
-  // 1. メタデータ検証
+  const kotatsuMode: KotatsuFilterMode = context?.kotatsuFilterMode ?? "block";
+
   const metaCheck = evaluateNewsMetadata(newsItem);
   if (!metaCheck.allowed) {
     if (metaCheck.reason === "expert_author") {
@@ -43,13 +45,11 @@ export async function processAndNotifyItem(
     return false;
   }
 
-  // 2. 本文取得
   const article = await fetchFullArticleContent(newsItem.url, log);
   if (!article) {
     return false;
   }
 
-  // 3. キーワード除外判定（本文またはタイトルに含まれるか）
   if (
     containsIgnoredKeywords(article.page1Text) ||
     containsIgnoredKeywords(article.fullContent)
@@ -58,10 +58,38 @@ export async function processAndNotifyItem(
     return false;
   }
 
-  // 4. 重複チェック（ローカル SQLite + Gemini）
-  let isDuplicate = false;
+  const articleTitle = article.title || newsItem.title;
+  let ruleVerdict: KotatsuRuleVerdict | undefined;
+  if (kotatsuMode !== "off") {
+    ruleVerdict = evaluateKotatsuByRules({
+      title: articleTitle,
+      body: article.fullContent,
+    });
+
+    if (ruleVerdict.kind === "reject") {
+      if (kotatsuMode === "block") {
+        log?.info("Skipped kotatsu article", {
+          title: newsItem.title,
+          credit: newsItem.credit,
+          stage: "rule",
+          source: ruleVerdict.source,
+          reason: ruleVerdict.reason,
+        });
+        return false;
+      }
+      log?.info("Shadow kotatsu article detected", {
+        title: newsItem.title,
+        credit: newsItem.credit,
+        stage: "rule",
+        source: ruleVerdict.source,
+        reason: ruleVerdict.reason,
+      });
+    }
+  }
+
+  let duplicateLookup: DuplicateLookupResult | undefined;
   if (context?.gemini && context?.vectorStorage) {
-    const result = await checkLocalDuplicate({
+    duplicateLookup = await lookupLocalDuplicate({
       gemini: context.gemini,
       storage: context.vectorStorage,
       newsItem,
@@ -69,15 +97,70 @@ export async function processAndNotifyItem(
       threshold: context.similarityThreshold ?? 0.9,
       log,
     });
-    isDuplicate = result.isDuplicate;
+
+    if (duplicateLookup.kind === "duplicate") {
+      log?.info("Skipped duplicate news item", { title: newsItem.title });
+      return false;
+    }
   }
 
-  if (isDuplicate) {
-    log?.info("Skipped duplicate news item", { title: newsItem.title });
-    return false;
+  if (kotatsuMode !== "off" && ruleVerdict?.kind === "ambiguous") {
+    const decision = await resolveAmbiguousKotatsu({
+      classifier: context?.gemini,
+      media: newsItem.credit,
+      title: articleTitle,
+      body: article.fullContent,
+      signals: ruleVerdict.signals,
+      onError: (err) => {
+        log?.warn("Failed to classify kotatsu article via Gemini API", {
+          title: newsItem.title,
+          error: String(err),
+        });
+      },
+    });
+
+    if (decision.kind === "kotatsu") {
+      if (kotatsuMode === "block") {
+        log?.info("Skipped kotatsu article", {
+          title: newsItem.title,
+          credit: newsItem.credit,
+          stage: decision.stage,
+          source: decision.source,
+          reason: decision.reason,
+        });
+        return false;
+      }
+      log?.info("Shadow kotatsu article detected", {
+        title: newsItem.title,
+        credit: newsItem.credit,
+        stage: decision.stage,
+        source: decision.source,
+        reason: decision.reason,
+      });
+    } else if (decision.stage === "llm") {
+      log?.info("Kotatsu LLM check passed", {
+        title: newsItem.title,
+        credit: newsItem.credit,
+        source: decision.source,
+        reason: decision.reason,
+      });
+    }
   }
 
-  // 5. Discord 送信（個別エラーハンドリングにより他記事の通知継続を保護）
+  if (
+    duplicateLookup?.kind === "unique" &&
+    context?.gemini &&
+    context?.vectorStorage
+  ) {
+    saveArticleVector({
+      storage: context.vectorStorage,
+      newsItem,
+      vector: duplicateLookup.vector,
+      model: context.gemini.model,
+      log,
+    });
+  }
+
   try {
     const chunks = splitContentIntoChunks(article.fullContent);
     for (const chunk of chunks) {

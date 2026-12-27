@@ -28,7 +28,9 @@ export async function runBatch(): Promise<void> {
 
   let storage: VectorStorage | undefined;
   const gemini = config.geminiApiKey
-    ? new GeminiClient(config.geminiApiKey)
+    ? new GeminiClient(config.geminiApiKey, {
+        kotatsuModel: config.kotatsuLlmModel,
+      })
     : undefined;
 
   try {
@@ -101,6 +103,7 @@ export async function runBatch(): Promise<void> {
           gemini,
           vectorStorage: storage,
           similarityThreshold: config.similarityThreshold,
+          kotatsuFilterMode: config.kotatsuFilterMode,
         },
       );
 
