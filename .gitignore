@@ -4,3 +4,4 @@ dist
 .dev.vars
 data
 *.log
+cron.log.*
