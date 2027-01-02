@@ -4,6 +4,9 @@
   "description": "SportsNavi news fetcher for Hanshin Tigers (Cron batch script)",
   "type": "module",
   "main": "dist/index.js",
+  "engines": {
+    "node": ">=20.12"
+  },
   "scripts": {
     "start": "tsx src/index.ts",
     "run:prod": "node dist/index.js",
@@ -20,7 +23,6 @@
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",
-    "cheerio": "^1.2.0",
-    "dotenv": "^18.0.7"
+    "cheerio": "^1.2.0"
   }
 }

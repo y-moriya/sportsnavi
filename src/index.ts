@@ -1,7 +1,7 @@
-import dotenv from "dotenv";
+import fs from "node:fs";
 import { runBatch } from "./batch.js";
 
-dotenv.config();
+if (fs.existsSync(".env")) process.loadEnvFile();
 
 try {
   await runBatch();
