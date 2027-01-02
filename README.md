@@ -1,6 +1,25 @@
 # sportsnavi (阪神タイガース ニュース通知バッチ)
 
-スポーツナビ（Yahoo! JAPAN）の阪神タイガースニュースを定期巡回し、ベクター重複判定（`echo-breaker`）を経て Discord に自動通知するバッチスクリプトです。
+スポーツナビ（Yahoo! JAPAN）の阪神タイガースニュースを定期巡回し、除外と重複判定を経て Discord に自動通知するバッチスクリプトです。
+
+---
+
+## ✏️ NGキーワードなどの追加
+
+[`rules/`](./rules) のファイルに1行足して保存します。ビルドは不要で、次の定期実行（2分以内）から効きます。
+
+| ファイル | 効果 | 一致のしかた |
+| :--- | :--- | :--- |
+| [`ng-keyword.txt`](./rules/ng-keyword.txt) | 記事のタイトルか本文に含むと通知しない | 部分一致 |
+| [`ng-title.txt`](./rules/ng-title.txt) | 一覧のタイトルに含むと通知しない | 部分一致 |
+| [`ng-credit.txt`](./rules/ng-credit.txt) | その配信元の記事を通知しない | 完全一致 |
+| [`require-title.txt`](./rules/require-title.txt) | 一覧のタイトルにどれか1つを含む記事だけを対象にする | 部分一致 |
+
+- `#` で始まる行と空行は無視します。
+- 全角と半角、大文字と小文字は区別します。両方を除外するには `SNS` と `ＳＮＳ` のように2行書きます。
+- どのキーワードで除外したかは、`cron.log` の `Ignored news item due to keywords` の `keyword` で分かります。
+
+番組や SNS の発言を書き起こしただけの「こたつ記事」の判定パターンは、正規表現で [`src/kotatsu-patterns.ts`](./src/kotatsu-patterns.ts) に書きます。こちらは変更後に `pnpm run build` が必要です。
 
 ---
 
@@ -9,7 +28,7 @@
 - **国内IPでの安定巡回**: 常時稼働マシン（Raspberry Pi、自宅サーバー、国内VPS等）の cron から直接実行することで、Yahoo! の地域制限（海外IPの403ブロック）を回避。
 - **インプロセス高精度重複判定**: タイトル・キーワードの除外に加え、Gemini Embedding とローカル SQLite（`data/vectors.db`）による高速類似記事スキップ。外部クラウドDBの利用枠や障害影響を受けずに自己完結。
 - **安全な多重起動防止**: ファイルロック（`data/process.lock`）により、前回のジョブ実行中（ベクター反映待ちなど）の重複実行を自動回避。
-- **ローカル既読管理**: `data/history.json` に既読URLを自動記録（48時間以上前の古い履歴は自動クリーンアップ）。
+- **ローカル既読管理**: `data/vectors.db` に既読URLを自動記録（48時間以上前の古い履歴は自動クリーンアップ）。
 - **自動ログローテーション**: 実行時に `cron.log` のサイズを監視し、5MB超過時に `copytruncate` 方式で自動ローテーション（デフォルト最大3世代保持）。長期運用時のファイル肥大化を自動防止。
 - **Discord チャンク分割送信**: 2,000文字を超える長文記事も複数メッセージに自動分割して完全投稿。
 
@@ -17,7 +36,7 @@
 
 ## 📋 必要要件
 
-- **Node.js**: v20.0.0 以上
+- **Node.js**: v20.12 以上
 - **パッケージマネージャー**: `pnpm` (推奨) または `npm`
 - **ネットワーク**: 日本国内のIPアドレス（Yahoo! JAPAN へのアクセスが許可されている環境）
 
@@ -61,9 +80,6 @@ WEBHOOK_URL="https://discord.com/api/webhooks/xxxx/yyyy"
 
 # Gemini API Key (推奨: ローカルSQLiteによるインプロセス重複判定に使用)
 GEMINI_API_KEY="AIzaSy..."
-
-# 類似記事判定 API (任意: GEMINI_API_KEY 未設定時のフォールバック用)
-# ECHO_BREAKER_URL="https://echo-breaker.euros21st.workers.dev/api/check-article"
 
 # Discord 送信間隔 (ミリ秒, レートリミット保護, デフォルト: 1000 = 1秒)
 NOTIFY_INTERVAL_MS=1000
@@ -150,5 +166,20 @@ crontab -e
 
 実行時に `data/` ディレクトリが自動作成されます（`.gitignore` 済み）。
 
-- `data/history.json`: 既読記事の URL と通知タイムスタンプ（48時間保持）。
+- `data/vectors.db`: 既読記事の URL（48時間保持）と、重複判定に使う記事のベクトル（7日間保持）。
 - `data/process.lock`: ジョブ実行中のロックファイル（ジョブ終了時に自動削除）。
+
+---
+
+## 🧭 コードの構成
+
+`src/batch.ts` の `runBatch` が全体の流れ、`src/notifier.ts` の `processArticle` が1記事ごとの判定の順番です。除外の条件を増やすときは `processArticle` に足します。
+
+| ファイル | 役割 |
+| :--- | :--- |
+| `rules.ts` | `rules/*.txt` の読み込みと、タイトル・配信元・キーワードの判定 |
+| `kotatsu-filter.ts`, `kotatsu-patterns.ts` | こたつ記事の判定と、そのパターン |
+| `deduplicator.ts`, `vector-storage.ts` | 似た記事の判定と、SQLite への保存 |
+| `scraper.ts`, `parser.ts` | ページの取得と、HTML の解析 |
+| `gemini.ts`, `discord.ts`, `http.ts` | 外部 API の呼び出しと、再試行 |
+| `config.ts` | 環境変数の読み込み |

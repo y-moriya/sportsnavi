@@ -38,8 +38,9 @@ export async function processArticle(
   const article = await fetchArticle(url, log);
   if (!article) return false;
 
-  if (findNgKeyword(article.fullContent, context.rules)) {
-    log.info("Ignored news item due to keywords", { title });
+  const keyword = findNgKeyword(article.fullContent, context.rules);
+  if (keyword) {
+    log.info("Ignored news item due to keywords", { title, keyword });
     return false;
   }
 
