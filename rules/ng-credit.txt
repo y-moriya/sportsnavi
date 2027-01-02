@@ -1,0 +1,38 @@
+# NG配信元: 配信元の名前が完全に一致する記事を通知しない。
+# 1行に1つ書く。# で始まる行と空行は無視する。保存すると次回の実行から効く。
+
+日テレNEWS
+東スポWEB
+日刊ゲンダイDIGITAL
+文春オンライン
+夕刊フジ
+CoCoKARAnext
+note
+NEWSポストセブン
+日テレNEWS NNN
+西スポWEB OTTO！
+TBS NEWS DIG Powered by JNN
+AERA dot.
+デイリー新潮
+FRIDAY
+RONSPO
+中日スポーツ
+共同通信
+時事通信
+ベースボールチャンネル
+Yahoo!ニュース オリジナル THE PAGE
+テレ東スポーツ
+J-CASTニュース
+高校野球ドットコム
+Full-Count
+土井麻由実
+現代ビジネス
+THE ANSWER
+ベースボールキング
+AERA DIGITAL
+DAZN News
+Number Web
+スポーティングニュース日本版
+週刊女性PRIME
+THE DIGEST
+スポニチアネックス

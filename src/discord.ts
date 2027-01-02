@@ -1,13 +1,7 @@
-import type { NewsItem } from "./types.js";
+import { fetchWithRetry, logRetries } from "./http.js";
 import type { Logger } from "./logger.js";
-import { fetchWithRetry } from "./http.js";
-
-/**
- * 連続する3行以上の空行を2行に正規化（半角スペースのみの空行も適切に処理）
- */
-export function normalizeNewlines(text: string): string {
-  return text.replace(/^[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
-}
+import { normalizeNewlines } from "./text.js";
+import type { NewsItem } from "./types.js";
 
 /**
  * 長文記事を Discord の上限文字数（2,000文字）以下のチャンクに分割
@@ -32,7 +26,7 @@ export function splitContentIntoChunks(
     chunks.push(currentChunk);
   }
 
-  return chunks.map((chunk) => normalizeNewlines(chunk));
+  return chunks.map(normalizeNewlines);
 }
 
 /**
@@ -42,7 +36,7 @@ export async function sendDiscordMessage(
   webhookUrl: string,
   content: string,
   newsItem: NewsItem,
-  log?: Logger,
+  log: Logger,
 ): Promise<void> {
   const res = await fetchWithRetry(
     webhookUrl,
@@ -57,15 +51,9 @@ export async function sendDiscordMessage(
       }),
     },
     {
-      timeoutMs: 10_000,
-      retries: 3,
-      label: "Discord notification",
-      onRetry: (err, attempt, delay) => {
-        log?.info(
-          `Retrying Discord notification (attempt ${attempt}) in ${delay}ms`,
-          { title: newsItem.title, error: String(err) },
-        );
-      },
+      onRetry: logRetries(log, "Discord notification", {
+        title: newsItem.title,
+      }),
     },
   );
 
@@ -75,7 +63,7 @@ export async function sendDiscordMessage(
     );
   }
 
-  log?.info("Sent Discord message", {
+  log.info("Sent Discord message", {
     credit: newsItem.credit,
     title: newsItem.title,
   });

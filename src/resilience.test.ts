@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { fetchNewsListPage, fetchFullArticleContent } from "./scraper.js";
+import { fetchNewsList, fetchArticle } from "./scraper.js";
 import { sendDiscordMessage } from "./discord.js";
 import { GeminiClient } from "./gemini.js";
 import { Logger } from "./logger.js";
@@ -13,7 +13,7 @@ describe("Network resilience and retry handling", () => {
     vi.restoreAllMocks();
   });
 
-  it("fetchNewsListPage retries on transient network failure and returns parsed items", async () => {
+  it("fetchNewsList retries on transient network failure and returns parsed items", async () => {
     let callCount = 0;
     const sampleHtml = `
       <div class="cm-timeLine__item">
@@ -33,14 +33,14 @@ describe("Network resilience and retry handling", () => {
     }) as unknown as typeof fetch;
 
     const testLogger = new Logger({ appName: "test" });
-    const items = await fetchNewsListPage(undefined, testLogger);
+    const items = await fetchNewsList(testLogger);
 
     expect(callCount).toBe(2);
     expect(items).toHaveLength(1);
     expect(items[0].title).toBe("阪神タイガースの速報");
   });
 
-  it("fetchFullArticleContent retries on transient network failure and returns article detail", async () => {
+  it("fetchArticle retries on transient network failure and returns article detail", async () => {
     let callCount = 0;
     const articleHtml = `
       <article id="uamods">
@@ -58,7 +58,7 @@ describe("Network resilience and retry handling", () => {
     }) as unknown as typeof fetch;
 
     const testLogger = new Logger({ appName: "test" });
-    const article = await fetchFullArticleContent(
+    const article = await fetchArticle(
       "https://news.yahoo.co.jp/articles/sample1",
       testLogger,
     );

@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { splitContentIntoChunks, sendDiscordMessage } from "./discord.js";
+import { Logger } from "./logger.js";
 import type { NewsItem } from "./types.js";
+
+const log = new Logger({ appName: "test" });
 
 describe("discord module", () => {
   describe("splitContentIntoChunks", () => {
@@ -40,7 +43,7 @@ describe("discord module", () => {
           credit: "デイリースポーツ",
           url: "https://example.com",
         };
-        await sendDiscordMessage("https://discord.com/webhook/test", "hello world", item);
+        await sendDiscordMessage("https://discord.com/webhook/test", "hello world", item, log);
 
         expect(requestedUrl).toBe("https://discord.com/webhook/test");
         const parsed = JSON.parse(sentBody);
@@ -64,7 +67,7 @@ describe("discord module", () => {
           url: "https://example.com",
         };
         await expect(
-          sendDiscordMessage("https://discord.com/webhook/test", "hello", item),
+          sendDiscordMessage("https://discord.com/webhook/test", "hello", item, log),
         ).rejects.toThrow("Failed to send Discord notification: HTTP 400");
       } finally {
         globalThis.fetch = originalFetch;

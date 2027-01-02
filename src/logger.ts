@@ -30,17 +30,8 @@ export class Logger {
 
   constructor(options: LoggerOptions = {}) {
     this.appName = options.appName ?? "sportsnavi";
-    const isTest =
-      typeof process !== "undefined" &&
-      (process.env?.NODE_ENV === "test" || Boolean(process.env?.VITEST));
-    this.dataset =
-      options.dataset ??
-      (!isTest && typeof process !== "undefined" ? process.env?.AXIOM_DATASET : undefined) ??
-      "personal-apps";
-    const token =
-      options.token ??
-      (!isTest && typeof process !== "undefined" ? process.env?.AXIOM_TOKEN : undefined);
-    this.token = token ? token.trim() : undefined;
+    this.dataset = options.dataset ?? "personal-apps";
+    this.token = options.token?.trim();
   }
 
   /**
@@ -139,7 +130,6 @@ export class Logger {
         {
           timeoutMs: 5_000,
           retries: 2,
-          label: "Axiom ingest",
         },
       );
 
@@ -155,5 +145,3 @@ export class Logger {
     }
   }
 }
-
-export const logger = new Logger();

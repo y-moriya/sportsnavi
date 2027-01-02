@@ -1,16 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import {
   VectorStorage,
-  LEGACY_EMBEDDING_MODEL,
   cosineSimilarity,
   type StoredArticle,
 } from "./vector-storage.js";
 
 const TEST_MODEL = "gemini-embedding-2";
+const OTHER_MODEL = "gemini-embedding-001";
 
 describe("VectorStorage", () => {
   let tmpDir: string;
@@ -95,12 +94,26 @@ describe("VectorStorage", () => {
         model: TEST_MODEL,
       });
 
-      const deletedCount = storage.cleanup(7 * 24 * 60 * 60 * 1000);
+      const deletedCount = storage.cleanup();
       expect(deletedCount).toBe(1);
 
       const remaining = storage.getRecentArticles(TEST_MODEL);
       expect(remaining).toHaveLength(1);
       expect(remaining[0].id).toBe("new-1");
+    });
+
+    it("reports only unregistered URLs until their retention expires", () => {
+      const hour = 60 * 60 * 1000;
+      const items = [{ url: "expired" }, { url: "recent" }, { url: "new" }];
+      storage.registerUrl("expired", Date.now() - 50 * hour);
+      storage.registerUrl("recent", Date.now() - 47 * hour);
+      expect(storage.filterUnregistered(items)).toEqual([{ url: "new" }]);
+
+      storage.cleanup();
+      expect(storage.filterUnregistered(items)).toEqual([
+        { url: "expired" },
+        { url: "new" },
+      ]);
     });
 
     it("isolates similarity search across embedding models", () => {
@@ -111,73 +124,14 @@ describe("VectorStorage", () => {
         media_name: "デイリースポーツ",
         vector: [1, 0, 0],
         timestamp: Date.now(),
-        model: LEGACY_EMBEDDING_MODEL,
+        model: OTHER_MODEL,
       });
 
       expect(storage.findMostSimilar([1, 0, 0], TEST_MODEL, 0.5)).toBeNull();
 
-      const legacyMatch = storage.findMostSimilar(
-        [1, 0, 0],
-        LEGACY_EMBEDDING_MODEL,
-        0.5,
-      );
+      const legacyMatch = storage.findMostSimilar([1, 0, 0], OTHER_MODEL, 0.5);
       expect(legacyMatch).not.toBeNull();
       expect(legacyMatch!.article.id).toBe("legacy-1");
-    });
-
-    it("migrates legacy DB without model column idempotently", () => {
-      const legacyDbPath = path.join(tmpDir, "legacy-vectors.db");
-      const rawDb = new Database(legacyDbPath);
-      const now = Date.now();
-      const expired = now - 10 * 24 * 60 * 60 * 1000;
-      rawDb.exec(`
-        CREATE TABLE article_vectors (
-          id TEXT PRIMARY KEY,
-          url TEXT NOT NULL,
-          title TEXT NOT NULL,
-          media_name TEXT NOT NULL,
-          vector TEXT NOT NULL,
-          timestamp INTEGER NOT NULL
-        );
-      `);
-      const insert = rawDb.prepare(
-        "INSERT INTO article_vectors (id, url, title, media_name, vector, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
-      );
-      insert.run(
-        "old-legacy",
-        "https://example.com/old-legacy",
-        "期限切れ旧記事",
-        "デイリースポーツ",
-        JSON.stringify([1, 0, 0]),
-        expired,
-      );
-      insert.run(
-        "fresh-legacy",
-        "https://example.com/fresh-legacy",
-        "直近旧記事",
-        "デイリースポーツ",
-        JSON.stringify([1, 0, 0]),
-        now,
-      );
-      rawDb.close();
-
-      const firstOpen = new VectorStorage(legacyDbPath);
-      firstOpen.close();
-
-      const secondOpen = new VectorStorage(legacyDbPath);
-      try {
-        expect(secondOpen.findMostSimilar([1, 0, 0], TEST_MODEL, 0.5)).toBeNull();
-
-        const recentLegacy = secondOpen.getRecentArticles(LEGACY_EMBEDDING_MODEL);
-        expect(recentLegacy).toHaveLength(1);
-        expect(recentLegacy[0].id).toBe("fresh-legacy");
-        expect(recentLegacy[0].model).toBe(LEGACY_EMBEDDING_MODEL);
-
-        const deleted = secondOpen.cleanup(7 * 24 * 60 * 60 * 1000);
-        expect(deleted).toBe(1);
-      } finally {
-        secondOpen.close();
-      }
     });
   });
 });

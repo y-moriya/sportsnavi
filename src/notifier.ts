@@ -1,12 +1,6 @@
-import type { NewsItem } from "./types.js";
-import { fetchFullArticleContent } from "./scraper.js";
-import { containsIgnoredKeywords, evaluateNewsMetadata } from "./filters.js";
-import { splitContentIntoChunks, sendDiscordMessage } from "./discord.js";
-import {
-  lookupLocalDuplicate,
-  saveArticleVector,
-  type DuplicateLookupResult,
-} from "./deduplicator.js";
+import { lookupDuplicate, type DuplicateLookup } from "./deduplicator.js";
+import { sendDiscordMessage, splitContentIntoChunks } from "./discord.js";
+import type { GeminiClient } from "./gemini.js";
 import {
   evaluateKotatsuByRules,
   resolveAmbiguousKotatsu,
@@ -14,163 +8,137 @@ import {
   type KotatsuRuleVerdict,
 } from "./kotatsu-filter.js";
 import type { Logger } from "./logger.js";
-import type { GeminiClient } from "./gemini.js";
+import { findNgKeyword, type Rules } from "./rules.js";
+import { fetchArticle } from "./scraper.js";
+import type { NewsItem } from "./types.js";
 import type { VectorStorage } from "./vector-storage.js";
 
-export {
-  splitContentIntoChunks,
-  sendDiscordMessage,
-};
-
-export interface ProcessItemContext {
+export interface NotifyContext {
+  webhookUrl: string;
+  rules: Rules;
+  storage: VectorStorage;
+  similarityThreshold: number;
+  kotatsuFilterMode: KotatsuFilterMode;
+  /** 無いときは、重複判定と LLM によるこたつ記事判定を省く */
   gemini?: GeminiClient;
-  vectorStorage?: VectorStorage;
-  similarityThreshold?: number;
-  kotatsuFilterMode?: KotatsuFilterMode;
+  log: Logger;
 }
 
-export async function processAndNotifyItem(
+/**
+ * 記事を取得し、除外の条件に当てはまらなければ Discord に通知する。通知したら true を返す。
+ * 判定は安い順に並べる。通信しないもの、埋め込み、LLM の順。
+ */
+export async function processArticle(
   newsItem: NewsItem,
-  webhookUrl: string,
-  log?: Logger,
-  context?: ProcessItemContext,
+  context: NotifyContext,
 ): Promise<boolean> {
-  const kotatsuMode: KotatsuFilterMode = context?.kotatsuFilterMode ?? "block";
+  const { gemini, storage, log } = context;
+  const { title, credit, url } = newsItem;
 
-  const metaCheck = evaluateNewsMetadata(newsItem);
-  if (!metaCheck.allowed) {
-    if (metaCheck.reason === "expert_author") {
-      log?.info("Ignored expert news item", { url: newsItem.url });
-    }
+  const article = await fetchArticle(url, log);
+  if (!article) return false;
+
+  if (findNgKeyword(article.fullContent, context.rules)) {
+    log.info("Ignored news item due to keywords", { title });
     return false;
   }
 
-  const article = await fetchFullArticleContent(newsItem.url, log);
-  if (!article) {
-    return false;
-  }
+  const kotatsuInput = {
+    title: article.title || title,
+    body: article.fullContent,
+  };
+  /** こたつ記事だと分かったことを記録し、通知を止めるかを返す */
+  const blocksKotatsu = (finding: {
+    stage: "rule" | "llm";
+    source: string;
+    reason: string;
+  }): boolean => {
+    const { stage, source, reason } = finding;
+    const blocks = context.kotatsuFilterMode === "block";
+    log.info(
+      blocks ? "Skipped kotatsu article" : "Shadow kotatsu article detected",
+      { title, credit, stage, source, reason },
+    );
+    return blocks;
+  };
 
+  const ruleVerdict: KotatsuRuleVerdict =
+    context.kotatsuFilterMode === "off"
+      ? { kind: "pass" }
+      : evaluateKotatsuByRules(kotatsuInput);
   if (
-    containsIgnoredKeywords(article.page1Text) ||
-    containsIgnoredKeywords(article.fullContent)
+    ruleVerdict.kind === "reject" &&
+    blocksKotatsu({ stage: "rule", ...ruleVerdict })
   ) {
-    log?.info("Ignored news item due to keywords", { title: newsItem.title });
     return false;
   }
 
-  const articleTitle = article.title || newsItem.title;
-  let ruleVerdict: KotatsuRuleVerdict | undefined;
-  if (kotatsuMode !== "off") {
-    ruleVerdict = evaluateKotatsuByRules({
-      title: articleTitle,
-      body: article.fullContent,
-    });
-
-    if (ruleVerdict.kind === "reject") {
-      if (kotatsuMode === "block") {
-        log?.info("Skipped kotatsu article", {
-          title: newsItem.title,
-          credit: newsItem.credit,
-          stage: "rule",
-          source: ruleVerdict.source,
-          reason: ruleVerdict.reason,
-        });
-        return false;
-      }
-      log?.info("Shadow kotatsu article detected", {
-        title: newsItem.title,
-        credit: newsItem.credit,
-        stage: "rule",
-        source: ruleVerdict.source,
-        reason: ruleVerdict.reason,
-      });
-    }
+  const duplicate: DuplicateLookup = gemini
+    ? await lookupDuplicate({
+        gemini,
+        storage,
+        newsItem,
+        content: article.page1Text,
+        threshold: context.similarityThreshold,
+        log,
+      })
+    : { kind: "unavailable" };
+  if (duplicate.kind === "duplicate") {
+    log.info("Skipped duplicate news item", { title });
+    return false;
   }
 
-  let duplicateLookup: DuplicateLookupResult | undefined;
-  if (context?.gemini && context?.vectorStorage) {
-    duplicateLookup = await lookupLocalDuplicate({
-      gemini: context.gemini,
-      storage: context.vectorStorage,
-      newsItem,
-      content: article.page1Text,
-      threshold: context.similarityThreshold ?? 0.9,
-      log,
-    });
-
-    if (duplicateLookup.kind === "duplicate") {
-      log?.info("Skipped duplicate news item", { title: newsItem.title });
-      return false;
-    }
-  }
-
-  if (kotatsuMode !== "off" && ruleVerdict?.kind === "ambiguous") {
+  if (ruleVerdict.kind === "ambiguous") {
     const decision = await resolveAmbiguousKotatsu({
-      classifier: context?.gemini,
-      media: newsItem.credit,
-      title: articleTitle,
-      body: article.fullContent,
-      signals: ruleVerdict.signals,
-      onError: (err) => {
-        log?.warn("Failed to classify kotatsu article via Gemini API", {
-          title: newsItem.title,
+      ...kotatsuInput,
+      classifier: gemini,
+      media: credit,
+      onError: (err) =>
+        log.warn("Failed to classify kotatsu article via Gemini API", {
+          title,
           error: String(err),
-        });
-      },
+        }),
     });
-
-    if (decision.kind === "kotatsu") {
-      if (kotatsuMode === "block") {
-        log?.info("Skipped kotatsu article", {
-          title: newsItem.title,
-          credit: newsItem.credit,
-          stage: decision.stage,
+    if (decision.stage === "llm") {
+      if (decision.kind === "kotatsu") {
+        if (blocksKotatsu(decision)) return false;
+      } else {
+        log.info("Kotatsu LLM check passed", {
+          title,
+          credit,
           source: decision.source,
           reason: decision.reason,
         });
-        return false;
       }
-      log?.info("Shadow kotatsu article detected", {
-        title: newsItem.title,
-        credit: newsItem.credit,
-        stage: decision.stage,
-        source: decision.source,
-        reason: decision.reason,
-      });
-    } else if (decision.stage === "llm") {
-      log?.info("Kotatsu LLM check passed", {
-        title: newsItem.title,
-        credit: newsItem.credit,
-        source: decision.source,
-        reason: decision.reason,
-      });
     }
   }
 
-  if (
-    duplicateLookup?.kind === "unique" &&
-    context?.gemini &&
-    context?.vectorStorage
-  ) {
-    saveArticleVector({
-      storage: context.vectorStorage,
-      newsItem,
-      vector: duplicateLookup.vector,
-      model: context.gemini.model,
-      log,
+  if (gemini && duplicate.kind === "unique") {
+    storage.saveArticle({
+      id: crypto.randomUUID(),
+      url,
+      title,
+      media_name: credit,
+      vector: duplicate.vector,
+      timestamp: Date.now(),
+      model: gemini.model,
+    });
+    log.info("Duplicate check completed", {
+      title,
+      isDuplicate: false,
+      score: 0,
     });
   }
 
   try {
-    const chunks = splitContentIntoChunks(article.fullContent);
-    for (const chunk of chunks) {
-      await sendDiscordMessage(webhookUrl, chunk, newsItem, log);
+    for (const chunk of splitContentIntoChunks(article.fullContent)) {
+      await sendDiscordMessage(context.webhookUrl, chunk, newsItem, log);
     }
     return true;
   } catch (err) {
-    log?.error("Failed to deliver Discord notification for article", err, {
-      title: newsItem.title,
-      url: newsItem.url,
+    log.error("Failed to deliver Discord notification for article", err, {
+      title,
+      url,
     });
     return false;
   }

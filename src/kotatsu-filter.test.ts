@@ -6,6 +6,7 @@ import {
   evaluateKotatsuByRules,
   parseKotatsuFilterMode,
   resolveAmbiguousKotatsu,
+  type KotatsuFilterMode,
 } from "./kotatsu-filter.js";
 import {
   GeminiClient,
@@ -13,7 +14,7 @@ import {
   parseKotatsuLlmResponse,
 } from "./gemini.js";
 import { VectorStorage } from "./vector-storage.js";
-import { processAndNotifyItem } from "./notifier.js";
+import { processArticle, type NotifyContext } from "./notifier.js";
 import { Logger } from "./logger.js";
 import type { NewsItem } from "./types.js";
 
@@ -195,7 +196,6 @@ describe("GeminiClient kotatsu classification", () => {
       media: "日刊スポーツ",
       title: "テスト記事",
       body: "テスト本文",
-      signals: ["weak_quote_style"],
       onError,
     });
 
@@ -205,10 +205,23 @@ describe("GeminiClient kotatsu classification", () => {
   });
 });
 
-describe("processAndNotifyItem kotatsu pipeline integration", () => {
+describe("processArticle kotatsu pipeline integration", () => {
   const originalFetch = globalThis.fetch;
   let tmpDir: string;
   let vectorDb: VectorStorage;
+
+  const context = (
+    kotatsuFilterMode: KotatsuFilterMode,
+    gemini: GeminiClient,
+  ): NotifyContext => ({
+    webhookUrl: "https://discord.com/api/webhooks/test",
+    rules: { requiredTitles: ["阪神"], ngTitles: [], ngCredits: [], ngKeywords: [] },
+    storage: vectorDb,
+    similarityThreshold: 0.9,
+    kotatsuFilterMode,
+    gemini,
+    log: new Logger({ appName: "test" }),
+  });
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sportsnavi-kotatsu-"));
@@ -245,11 +258,9 @@ describe("processAndNotifyItem kotatsu pipeline integration", () => {
       url: "https://news.yahoo.co.jp/articles/kotatsu-stage1",
     };
 
-    const notified = await processAndNotifyItem(
+    const notified = await processArticle(
       item,
-      "https://discord.com/api/webhooks/test",
-      new Logger({ appName: "test" }),
-      { gemini, vectorStorage: vectorDb, kotatsuFilterMode: "block" },
+      context("block", gemini),
     );
 
     expect(notified).toBe(false);
@@ -294,32 +305,26 @@ describe("processAndNotifyItem kotatsu pipeline integration", () => {
       );
     }) as unknown as typeof fetch;
 
-    const log = new Logger({ appName: "test" });
-
-    const firstNotified = await processAndNotifyItem(
+    const firstNotified = await processArticle(
       {
         title: "鳥谷敬氏「難しいんじゃないですか」阪神の来季予想",
         credit: "日刊スポーツ",
         url: "https://news.yahoo.co.jp/articles/kotatsu-first",
       },
-      "https://discord.com/api/webhooks/test",
-      log,
-      { gemini, vectorStorage: vectorDb, kotatsuFilterMode: "block" },
+      context("block", gemini),
     );
 
     expect(firstNotified).toBe(false);
     expect(discordCalls).toBe(0);
     expect(vectorDb.getRecentArticles(gemini.model)).toHaveLength(0);
 
-    const secondNotified = await processAndNotifyItem(
+    const secondNotified = await processArticle(
       {
         title: "【阪神】高橋遥人が自主トレを公開",
         credit: "デイリースポーツ",
         url: "https://news.yahoo.co.jp/articles/reported-second",
       },
-      "https://discord.com/api/webhooks/test",
-      log,
-      { gemini, vectorStorage: vectorDb, kotatsuFilterMode: "block" },
+      context("block", gemini),
     );
 
     expect(secondNotified).toBe(true);
@@ -350,15 +355,13 @@ describe("processAndNotifyItem kotatsu pipeline integration", () => {
       );
     }) as unknown as typeof fetch;
 
-    const notified = await processAndNotifyItem(
+    const notified = await processArticle(
       {
         title: "鳥谷敬氏「難しいんじゃないですか」阪神の来季予想",
         credit: "日刊スポーツ",
         url: "https://news.yahoo.co.jp/articles/dup-ambiguous",
       },
-      "https://discord.com/api/webhooks/test",
-      new Logger({ appName: "test" }),
-      { gemini, vectorStorage: vectorDb, kotatsuFilterMode: "block" },
+      context("block", gemini),
     );
 
     expect(notified).toBe(false);
@@ -381,15 +384,13 @@ describe("processAndNotifyItem kotatsu pipeline integration", () => {
       );
     }) as unknown as typeof fetch;
 
-    const notified = await processAndNotifyItem(
+    const notified = await processArticle(
       {
         title: "【阪神】工藤泰成、朝日放送「おはよう朝日です」に生出演",
         credit: "スポーツ報知",
         url: "https://news.yahoo.co.jp/articles/kotatsu-shadow",
       },
-      "https://discord.com/api/webhooks/test",
-      new Logger({ appName: "test" }),
-      { gemini, vectorStorage: vectorDb, kotatsuFilterMode: "shadow" },
+      context("shadow", gemini),
     );
 
     expect(notified).toBe(true);

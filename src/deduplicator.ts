@@ -1,93 +1,51 @@
-import type { NewsItem } from "./types.js";
-import type { Logger } from "./logger.js";
 import type { GeminiClient } from "./gemini.js";
+import type { Logger } from "./logger.js";
+import type { NewsItem } from "./types.js";
 import type { VectorStorage } from "./vector-storage.js";
 
-/**
- * 類似度判定用のテキスト前処理
- */
-export function preprocessContent(
-  media: string,
-  title: string,
-  content: string,
-): string {
-  const truncatedContent = content.slice(0, 500);
-  return `Media: ${media}\nTitle: ${title}\nContent: ${truncatedContent}`;
-}
+const EMBEDDED_CONTENT_CHARS = 500;
 
-export interface LocalDeduplicateOptions {
+export type DuplicateLookup =
+  | { kind: "duplicate" }
+  | { kind: "unique"; vector: number[] }
+  | { kind: "unavailable" };
+
+/**
+ * 通知済みの記事と似ているかを、埋め込みベクトルで判定する
+ */
+export async function lookupDuplicate(options: {
   gemini: GeminiClient;
   storage: VectorStorage;
   newsItem: NewsItem;
   content: string;
-  threshold?: number;
-  log?: Logger;
-}
-
-export type DuplicateLookupResult =
-  | { kind: "duplicate"; score: number }
-  | { kind: "unique"; vector: number[] }
-  | { kind: "unavailable" };
-
-export async function lookupLocalDuplicate(
-  options: LocalDeduplicateOptions,
-): Promise<DuplicateLookupResult> {
-  const { gemini, storage, newsItem, content, threshold = 0.9, log } = options;
-
-  const textToEmbed = preprocessContent(
-    newsItem.credit,
-    newsItem.title,
-    content,
-  );
+  threshold: number;
+  log: Logger;
+}): Promise<DuplicateLookup> {
+  const { gemini, storage, newsItem, content, threshold, log } = options;
+  const { title, credit } = newsItem;
 
   let vector: number[];
   try {
-    vector = await gemini.generateEmbedding(textToEmbed);
+    vector = await gemini.generateEmbedding(
+      `Media: ${credit}\nTitle: ${title}\nContent: ${content.slice(0, EMBEDDED_CONTENT_CHARS)}`,
+    );
   } catch (err) {
-    log?.warn("Failed to generate embedding via Gemini API", {
-      title: newsItem.title,
+    log.warn("Failed to generate embedding via Gemini API", {
+      title,
       error: String(err),
     });
     return { kind: "unavailable" };
   }
 
   const match = storage.findMostSimilar(vector, gemini.model, threshold);
-  if (match) {
-    log?.info("Duplicate check completed", {
-      title: newsItem.title,
-      isDuplicate: true,
-      score: match.score,
-      matchedTitle: match.article.title,
-      matchedMedia: match.article.media_name,
-    });
-    return { kind: "duplicate", score: match.score };
-  }
+  if (!match) return { kind: "unique", vector };
 
-  return { kind: "unique", vector };
-}
-
-export function saveArticleVector(options: {
-  storage: VectorStorage;
-  newsItem: NewsItem;
-  vector: number[];
-  model: string;
-  log?: Logger;
-}): void {
-  const { storage, newsItem, vector, model, log } = options;
-
-  storage.saveArticle({
-    id: crypto.randomUUID(),
-    url: newsItem.url,
-    title: newsItem.title,
-    media_name: newsItem.credit,
-    vector,
-    timestamp: Date.now(),
-    model,
+  log.info("Duplicate check completed", {
+    title,
+    isDuplicate: true,
+    score: match.score,
+    matchedTitle: match.article.title,
+    matchedMedia: match.article.media_name,
   });
-
-  log?.info("Duplicate check completed", {
-    title: newsItem.title,
-    isDuplicate: false,
-    score: 0,
-  });
+  return { kind: "duplicate" };
 }
